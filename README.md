@@ -337,3 +337,11 @@ passing pairs, per-exposure line shifts and rejected fits. Scores are nominal
 and do not account for the number of pairs tested. Use this stage to prioritize
 spectral review, especially for sources with blended, magnetic or emitting
 lines.
+
+The exposure check also tries each eligible individual exposure as the
+reference. `reference_sensitive` is true when at least one scorable reference
+passes and another is vetoed or below threshold. It is null when fewer than
+two references can be scored. The report records each reference's status and
+passing pair. The main status still uses the highest-S/N exposure. Treat the
+sensitivity flag as review information. Reference trials reuse spectra and
+their votes are correlated.

@@ -107,7 +107,31 @@ def score_pairs(visits, min_delta, min_sigma, min_baseline):
                 best_nominal_pair=best_raw, best_passing_pair=best_passed)
 
 
-def check_source(bundles, args):
+def measure_visits(exposures, anchor_id, template, wavelengths, rejected):
+    visits = []
+    for meta, spectrum in exposures:
+        is_reference = meta["id"] == anchor_id
+        try:
+            rv, error, lines, sky = (
+                (0., 9., {}, 0.) if is_reference else measure(template, spectrum, wavelengths))
+        except ValueError as exc:
+            rejected.append({"id": meta["id"], "reason": str(exc)})
+            continue
+        visits.append(dict(meta, is_reference=is_reference, rv_km_s=rv, formal_error_km_s=error,
+                           effective_error_km_s=math.hypot(error, RV_FLOOR), line_rvs=lines, sky_shift_km_s=sky))
+    return visits
+
+
+def summarize_references(references):
+    counts = Counter(item["status"] for item in references)
+    tested = len(references) - counts["insufficient_exposures"]
+    passed = counts["passed"]
+    return dict(reference_sensitive=(0 < passed < tested) if tested >= 2 else None,
+                scorable_references=tested, passing_references=passed,
+                reference_status_counts=dict(counts), reference_checks=references)
+
+
+def source_exposures(bundles, args):
     exposures = {}
     rejected = []
     for row in bundles:
@@ -127,23 +151,27 @@ def check_source(bundles, args):
         except (OSError, ValueError, KeyError) as exc:
             rejected.append({"id": row["_id"], "reason": str(exc)})
 
-    visits = []
-    anchor_id = None
-    if exposures:
-        anchor, template = max(exposures.values(), key=lambda item: (item[0]["snr"], item[0]["id"]))
-        anchor_id = anchor["id"]
-        wavelengths = BALMER[:3] if args.blue_only else BALMER
-        for meta, spectrum in exposures.values():
-            is_reference = meta["id"] == anchor_id
-            try:
-                rv, error, lines, sky = ((0., 9., {}, 0.) if is_reference else measure(template, spectrum, wavelengths))
-            except ValueError as exc:
-                rejected.append({"id": meta["id"], "reason": str(exc)})
-                continue
-            visits.append(dict(meta, is_reference=is_reference, rv_km_s=rv, formal_error_km_s=error,
-                               effective_error_km_s=math.hypot(error, RV_FLOOR), line_rvs=lines, sky_shift_km_s=sky))
-    return dict(reference_id=anchor_id, exposures=sorted(visits, key=lambda v: (v["tai_begin"], v["id"])),
-                rejected=rejected, **score_pairs(visits, args.min_delta_km_s, args.min_sigma, args.min_baseline_days))
+    ordered = sorted(exposures.values(), key=lambda item: (item[0]["snr"], item[0]["id"]), reverse=True)
+    return ordered, rejected
+
+
+def check_source(bundles, args):
+    exposures, rejected = source_exposures(bundles, args)
+    wavelengths = BALMER[:3] if args.blue_only else BALMER
+    thresholds = args.min_delta_km_s, args.min_sigma, args.min_baseline_days
+    primary_visits = []
+    primary = score_pairs([], *thresholds)
+    references = []
+    for index, (anchor, template) in enumerate(exposures):
+        visits = measure_visits(exposures, anchor["id"], template, wavelengths, rejected if index == 0 else [])
+        score = score_pairs(visits, *thresholds)
+        if index == 0:
+            primary = score
+            primary_visits = sorted(visits, key=lambda v: (v["tai_begin"], v["id"]))
+        references.append(dict(reference_id=anchor["id"], reference_snr=anchor["snr"], status=score["status"],
+                               pairs_tested=score["pairs_tested"], best_passing_pair=score["best_passing_pair"]))
+    return dict(reference_id=references[0]["reference_id"] if references else None,
+                exposures=primary_visits, rejected=rejected, **primary, **summarize_references(references))
 
 
 def checks(args):

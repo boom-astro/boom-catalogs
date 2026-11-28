@@ -6,7 +6,7 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
-from downloaders.check_boss_exposures import pair_lines, score_pairs
+from downloaders.check_boss_exposures import pair_lines, score_pairs, summarize_references
 from downloaders.measure_boss_balmer_rv import BALMER, C
 
 
@@ -75,3 +75,14 @@ def test_cli_checks_exposures_and_candidate_join(tmp_path):
     assert accepted["exposures"][0]["hdu"] == "MJD_EXP_59000-00"
     assert missing["gaia_dr3_source_id"] == "555"
     assert missing["status"] == "insufficient_exposures"
+    assert accepted["reference_sensitive"] is False
+    assert accepted["scorable_references"] == accepted["passing_references"] == 2
+    assert missing["reference_sensitive"] is None
+
+
+def test_reference_flag_distinguishes_disagreement_and_missing_coverage():
+    def summary(*statuses):
+        return summarize_references([{"status": s} for s in statuses])
+    assert summary("vetoed", "passed", "insufficient_exposures")["reference_sensitive"] is True
+    assert summary("passed", "insufficient_exposures")["reference_sensitive"] is None
+    assert summary("vetoed", "below_threshold")["reference_sensitive"] is False
