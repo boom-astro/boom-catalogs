@@ -345,3 +345,26 @@ two references can be scored. The report records each reference's status and
 passing pair. The main status still uses the highest-S/N exposure. Treat the
 sensitivity flag as review information. Reference trials reuse spectra and
 their votes are correlated.
+
+#### Build the source review queue
+
+Merge ranked visit candidates with the targeted BOSS exposure report. The
+exposure step is optional and can run on a shortlist of objects with local
+full FITS. It can also run on a separate control or source list to look for
+signals that the visit search missed.
+
+```sh
+python downloaders/review_archival_rv.py ranked-visits.jsonl.gz \
+  --boss-checks exposure-review.jsonl --output rv-review.jsonl
+```
+
+The queue keeps one row per source, with the original visit pairs, available
+exposure checks and review flags. A reference-sensitive source stays queued
+even when its highest-S/N reference was vetoed or it had no visit-level
+detection. The line veto is visible in review. It does not discard visit
+evidence from other measurements. A BOSS-only source enters the queue if its
+primary exposure check passes or its outcome is reference-sensitive.
+Candidates are ordered by the number of supporting surveys and then the
+strongest visit-pair score. A BOSS exposure pass contributes survey support
+when multiple references can be scored and the result is consistent. The queue can be passed directly as the watchlist
+input to `diff_spectrum_watchlist.py`.
