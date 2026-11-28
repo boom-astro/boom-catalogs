@@ -15,9 +15,11 @@ from pathlib import Path
 if __package__:
     from .cross_pipeline_rv import best_cross_pair, calibration_id, fit_calibration, load_calibrations
     from .fourmost_rv import PRODUCTS as FOURMOST_FLOORS, read_visits as fourmost_visits
+    from .export_archival_indices import read_jsonl
 else:
     from cross_pipeline_rv import best_cross_pair, calibration_id, fit_calibration, load_calibrations
     from fourmost_rv import PRODUCTS as FOURMOST_FLOORS, read_visits as fourmost_visits
+    from export_archival_indices import read_jsonl
 
 # Conservative per-visit floors in km/s for discovery ranking. Different
 # pipelines are compared separately until their zero points are calibrated.
@@ -28,6 +30,9 @@ FLOORS = {
     ("sdss", "apogee", "APOGEE_VRAD_VRELERR"): 1.0,
     ("sdss", "apogee", "APOGEE_VHELIO_VRELERR"): 1.0,
     ("desi", "exposure", "RVSpecFit"): 5.0,
+    ("desi", "wd", "SwanBlue"): 8.0,
+    ("sdss", "wd", "CORV"): 10.0,
+    ("sdss", "boss-balmer", "BalmerCCF"): 12.0,
 }
 
 
@@ -47,6 +52,10 @@ def quality_passes(row):
     match row["survey"], row["product"]:
         case "fourmost", _:
             return quality.get("accepted") is True and row["rv"].get("frame") == "barycentric"
+        case ("sdss" | "desi"), "wd":
+            return quality.get("accepted") is True
+        case "sdss", "boss-balmer":
+            return quality.get("accepted") is True and row["rv"].get("frame") == "relative"
         case "desi", "exposure":
             return flag(quality.get("rvs_warn")) == flag(quality.get("fiberstatus")) == 0
         case "lamost", "lrs":
@@ -114,12 +123,21 @@ def normalize(row, min_snr):
         epoch = str(row["exposure_id"])
         family = epoch
     pipeline = ":".join((survey, row["release"], product, method))
+    if method == "BalmerCCF":
+        reference = identifier(row.get("rv_reference_id"))
+        if gaia is None or reference is None:
+            return None
+        pipeline = f"{pipeline}:{reference}"
     visit = {
         "id": row["_id"], "pipeline": pipeline, "ra": row["ra"], "dec": row["dec"],
         "mjd": mjd, "snr": snr, "rv_km_s": value, "rv_error_km_s": error,
         "exptime_s": row.get("exptime_s"), "rv_frame": velocity.get("frame"),
         "effective_error_km_s": math.hypot(error, floor), "spectrum": row.get("spectrum"),
     }
+    for key in ("rv_reference_id", "rv_metadata_url", "physical_observation_id",
+                "archive_bmjd", "line_rvs", "sky_shift_km_s"):
+        if key in row:
+            visit[key] = row[key]
     return (row["_id"], native, gaia, pipeline, family, epoch, int(coadd),
             visit["effective_error_km_s"], snr, json.dumps(visit, allow_nan=False))
 
@@ -217,7 +235,8 @@ def candidates(groups, args, stats, calibrations):
         if not calibrations or not identity.startswith("gaia-dr3:"):
             continue
         for (pipeline_a, pipeline_b), (calibration, fit_id, min_snr) in calibrations.items():
-            if pipeline_a not in pipelines or pipeline_b not in pipelines:
+            if ("relative" in (calibration.frame_a, calibration.frame_b)
+                    or pipeline_a not in pipelines or pipeline_b not in pipelines):
                 continue
             a, b = pipelines[pipeline_a], pipelines[pipeline_b]
             a = [visit for visit in a if visit["rv_frame"] == calibration.frame_a and visit["snr"] >= min_snr]
@@ -249,7 +268,7 @@ def candidates(groups, args, stats, calibrations):
 
 
 def candidate(identity, pipeline, count, sigma, delta, baseline, first, second):
-    survey, release, product, method = pipeline.split(":")
+    survey, release, product, method, *_ = pipeline.split(":", 4)
     return {
         "_id": f"{identity}:{pipeline}", "source_id": identity, "survey": survey,
         "release": release, "product": product, "method": method,
@@ -278,6 +297,7 @@ def search(args):
 
         def usable():
             visits = itertools.chain(metadata_rows(args.manifest, args.footprint),
+                                     *(read_jsonl(path) for path in getattr(args, "white_dwarf_visits", [])),
                                      *(fourmost_visits(path) for path in getattr(args, "fourmost_visits", [])))
             for row in visits:
                 stats["input_rows"] += 1
@@ -337,6 +357,8 @@ def main():
     parser.add_argument("--survey", choices=("lamost", "sdss", "desi", "fourmost"), action="append")
     parser.add_argument("--fourmost-visits", type=Path, action="append", default=[],
                         help="Normalized public 4MOST visit CSV, standalone or alongside an archive input")
+    parser.add_argument("--white-dwarf-visits", type=Path, action="append", default=[],
+                        help="Normalized white-dwarf catalog or Balmer measurement JSONL[.gz]")
     cross = parser.add_mutually_exclusive_group()
     cross.add_argument("--cross-pipeline-calibration", type=Path, help="Apply a versioned calibration artifact")
     cross.add_argument("--fit-cross-pipeline", nargs=2, metavar=("PIPELINE_A", "PIPELINE_B"),
@@ -351,14 +373,16 @@ def main():
     parser.add_argument("--min-snr", type=float, default=5.0)
     parser.add_argument("--min-baseline-days", type=float, default=0.0)
     args = parser.parse_args()
-    if not (args.manifest or args.footprint or args.fourmost_visits):
-        parser.error("Provide --manifest, --footprint, or --fourmost-visits")
+    if not (args.manifest or args.footprint or args.fourmost_visits or args.white_dwarf_visits):
+        parser.error("Provide --manifest, --footprint, --fourmost-visits or --white-dwarf-visits")
     thresholds = (args.min_delta_km_s, args.min_sigma, args.min_snr, args.min_baseline_days)
     if not all(math.isfinite(value) and value >= 0 for value in thresholds):
         parser.error("Thresholds must be finite and non-negative")
     if args.fit_cross_pipeline:
         if not args.rv_frames:
             parser.error("--fit-cross-pipeline requires --rv-frames")
+        if "relative" in args.rv_frames:
+            parser.error("Relative Balmer velocities do not define a cross-pipeline zero point")
         if (args.min_training_controls < 3 or args.min_holdout_controls < 3
                 or not math.isfinite(args.control_max_span_km_s) or args.control_max_span_km_s <= 0):
             parser.error("Calibration needs at least three stars in each split and a positive finite control span")

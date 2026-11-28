@@ -258,3 +258,52 @@ Alternate reductions of a physical visit update the index without generating
 another visit alert. Newly released old observations count when their IDs and
 visits are new to the inventory. The job stages metadata for review and does
 not send notifications.
+
+### White-dwarf radial velocities
+
+Build an optional visit supplement from the
+[SDSS-V DA properties VAC](https://www.sdss.org/dr19/data_access/value-added-catalogs/?vac_id=10008)
+(`SDSSV_DA_df.fits`) and the
+[DESI DR1 white-dwarf catalog and auxiliary tables](https://zenodo.org/records/23453342)
+(`catalogue`, `exposures`, and `RVs`). Either catalog is optional.
+
+```sh
+python downloaders/white_dwarf_rv.py --sdss SDSSV_DA_df.fits \
+  --desi DESI_DR1_catalogue_1.0.csv.gz DESI_DR1_exposures_1.0.csv.gz DESI_DR1_RVs_1.0.csv.gz \
+  --output white-dwarf-visits.jsonl.gz
+```
+
+SDSS uses CORV's individual daily-spectrum velocities and full errors, with
+`p_da >= 0.75`. It preserves daily MJD labels at their published precision.
+DESI uses a single consistent blue-arm velocity, matching the catalog's
+preferred atmospheric model and the exposure and fibre IDs. It filters low
+blue-arm S/N, masks, contamination, and significant red-arm disagreement. The
+output carries archive locators, exposure duration and the catalog's original
+barycentric midpoint when available. DESI's auxiliary RVs are screening
+measurements and should be checked on the spectra.
+
+For sources with inadequate catalog RVs, select independent SDSS DR20 BOSS
+daily coadds and download their FITS files. Provide a JSONL manifest with one
+row per coadd, using the original `_id`, `gaia_dr3_source_id`, `ra`, `dec`,
+`mjd`, `snr`, and `spectrum` fields and adding `path` to the local FITS file
+(absolute or relative to the manifest). The command checks the FITS identity,
+cross-correlates at least three Balmer absorption lines against the highest-S/N
+visit, and uses sky lines to veto wavelength-registration failures. The output
+contains same-source relative velocities and identifies the reference spectrum.
+The reference has zero shift by definition. The method screens for variability
+in spectra with useful Balmer absorption and does not resolve blended
+components. Relative velocity zero points are kept out of cross-survey fits.
+
+```sh
+python downloaders/measure_boss_balmer_rv.py boss-fits.jsonl \
+  --output balmer-visits.jsonl.gz --rejected balmer-rejected.jsonl
+python downloaders/search_archival_rv.py --manifest archival-spectra/manifest.json \
+  --white-dwarf-visits white-dwarf-visits.jsonl.gz --white-dwarf-visits balmer-visits.jsonl.gz \
+  --min-snr 10 --min-baseline-days 0.5 --output wd-candidates.jsonl.gz
+```
+
+The supplements can also be ranked without a bulk manifest. Compare detections
+by source and observation before reviewing them. Catalog and direct
+measurements from the same spectra can validate the measurement method but
+share observing epochs. Daily coadds can smear velocity variability within
+a night.
