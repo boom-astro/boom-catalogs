@@ -33,27 +33,37 @@ def smooth(values, sigma):
     return np.convolve(padded, kernel/kernel.sum(), mode="valid")
 
 
+def validate_boss_file(hdus, observation_id):
+    header = hdus[0].header
+    match = BOSS_ID.fullmatch(observation_id)
+    if match is None or header.get("RUN2D") != "v6_2_1":
+        raise ValueError("Expected a DR20 BOSS daily spectrum ID and v6_2_1 FITS")
+    field, night, target = map(int, match.groups())
+    summary = hdus["SPALL"].data
+    targets = {int(summary[k][0]) for k in summary.names if k.startswith("CATALOGID")}
+    if (field, night) != (int(header["FIELDID"]), int(header["MJD"])) or target not in targets:
+        raise ValueError("BOSS FITS does not match the manifest observation ID")
+    return night
+
+
+def read_spectrum(data, header):
+    x = C * np.log(10.) * np.asarray(data["LOGLAM"], dtype=float)
+    flux, ivar, sky = (np.asarray(data[k], dtype=float) for k in ("FLUX", "IVAR", "SKY"))
+    mask = np.asarray(data["AND_MASK"], dtype=np.int64)
+    good = np.isfinite(x + flux + ivar) & (ivar > 0) & ((mask & ~768) == 0)
+    sky_good = np.isfinite(x + sky)
+    if not np.all(np.diff(x[np.isfinite(x)]) > 0) or good.sum() < 200:
+        raise ValueError("Missing or unordered usable BOSS pixels")
+    exptime = float(header.get("EXPTIME", 0))
+    spectrum = ((x[good], flux[good]), (x[sky_good], sky[sky_good]), float(header["HELIO_RV"]), exptime)
+    return spectrum, ivar[good]
+
+
 def load(path, observation_id):
     with fits.open(path) as hdus:
-        header = hdus[0].header
-        match = BOSS_ID.fullmatch(observation_id)
-        if match is None or header.get("RUN2D") != "v6_2_1":
-            raise ValueError("Expected a DR20 BOSS daily spectrum ID and v6_2_1 FITS")
-        field, night, target = map(int, match.groups())
-        summary = hdus["SPALL"].data
-        targets = {int(summary[k][0]) for k in summary.names if k.startswith("CATALOGID")}
-        if (field, night) != (int(header["FIELDID"]), int(header["MJD"])) or target not in targets:
-            raise ValueError("BOSS FITS does not match the manifest observation ID")
-        data = hdus["COADD"].data
-        x = C * np.log(10.) * np.asarray(data["LOGLAM"], dtype=float)
-        flux, ivar, sky = (np.asarray(data[k], dtype=float) for k in ("FLUX", "IVAR", "SKY"))
-        mask = np.asarray(data["AND_MASK"], dtype=np.int64)
-        good = np.isfinite(x + flux + ivar) & (ivar > 0) & ((mask & ~768) == 0)
-        sky_good = np.isfinite(x + sky)
-        if not np.all(np.diff(x[np.isfinite(x)]) > 0) or good.sum() < 200:
-            raise ValueError("Missing or unordered usable BOSS pixels")
-        exptime = float(header.get("EXPTIME", 0))
-        return (x[good], flux[good]), (x[sky_good], sky[sky_good]), float(header["HELIO_RV"]), exptime
+        validate_boss_file(hdus, observation_id)
+        spectrum, _ = read_spectrum(hdus["COADD"].data, hdus[0].header)
+        return spectrum
 
 
 def interpolate(ticks, x, y):
@@ -100,7 +110,7 @@ def sky_shift(ref, obs):
     return peak(curve, lag)
 
 
-def measure(reference, observation):
+def measure(reference, observation, wavelengths=BALMER):
     ref, ref_sky, ref_correction, _ = reference
     obs, obs_sky, obs_correction, _ = observation
     sky = sky_shift(ref_sky, obs_sky)
@@ -109,7 +119,7 @@ def measure(reference, observation):
     if abs(sky + obs_correction-ref_correction) > WAVELENGTH_VETO:
         raise ValueError("Sky-line registration disagrees with heliocentric correction")
     lines = []
-    for wavelength in BALMER:
+    for wavelength in wavelengths:
         center = C*np.log(wavelength)
         ticks = center + np.arange(-1500., 1501., 35.)
         pad = center + np.arange(-2270., 2271., 35.)

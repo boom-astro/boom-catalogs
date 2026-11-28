@@ -307,3 +307,33 @@ by source and observation before reviewing them. Catalog and direct
 measurements from the same spectra can validate the measurement method but
 share observing epochs. Daily coadds can smear velocity variability within
 a night.
+
+#### Check individual BOSS exposures for shortlisted sources
+
+Run the exposure check on a curated BOSS manifest or restrict it to Gaia IDs in
+a first-stage ranked file. Each manifest entry has the same observation ID,
+Gaia ID, spectrum URL and local path as the nightly measurement command.
+Download the **full** daily FITS, which contains the individual
+`MJD_EXP_*` tables.
+
+```sh
+python downloaders/check_boss_exposures.py boss-full-fits.jsonl \
+  --candidates wd-candidates.jsonl.gz --output exposure-review.jsonl
+```
+
+The check deduplicates physical exposures, keeps the shutter intervals from the
+FITS headers and uses the highest-S/N individual exposure as the source's
+relative RV reference. It uses the existing Balmer fitting and sky-line
+registration check. By default it tests exposure pairs separated by at least
+0.5 days with Balmer-window S/N ≥ 10, a shift ≥ 30 km/s and a nominal score
+≥ 5 sigma. Use `--min-baseline-days 0` to include within-night pairs. Use
+`--blue-only` for a separate sensitivity check excluding H-alpha.
+
+A flagged pair must have at least three Balmer lines in common. Their signed
+pairwise shifts must agree in direction and span at most 90 km/s. A source
+passes if at least one flagged pair survives this veto. The review report
+includes a status, counts and reasons for vetoes, the strongest nominal and
+passing pairs, per-exposure line shifts and rejected fits. Scores are nominal
+and do not account for the number of pairs tested. Use this stage to prioritize
+spectral review, especially for sources with blended, magnetic or emitting
+lines.
