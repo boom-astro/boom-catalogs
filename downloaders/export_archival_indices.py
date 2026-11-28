@@ -38,7 +38,7 @@ def apply_selection(db, changed_visits, changed_objects):
                 WHERE NOT EXISTS (SELECT 1 FROM observation a WHERE a.id=s.id) LIMIT 1""").fetchone():
         raise ValueError("The snapshot is missing at least one selected visit")
     db.execute("""INSERT OR IGNORE INTO selected_object
-                  SELECT a.object_id FROM observation a JOIN selected_visit s ON a.id=s.id""")
+                  SELECT a.object_id FROM selected_visit s CROSS JOIN observation a ON a.id=s.id""")
     if db.execute("""SELECT 1 FROM selected_object s
                 WHERE NOT EXISTS (SELECT 1 FROM object a WHERE a.id=s.id) LIMIT 1""").fetchone():
         raise ValueError("The snapshot is missing at least one selected object")
@@ -80,9 +80,13 @@ def gain_summary(path):
 
 
 def visit_rows(db, revision, delta, gains):
-    selection = "JOIN selected_visit s ON s.id=a.id" if delta else ""
-    query = f"""SELECT a.*,o.ra,o.dec FROM observation a JOIN object o ON o.id=a.object_id
-                {selection} ORDER BY a.id"""
+    # Drive delta lookups from the selected IDs. SQLite otherwise favors an
+    # ordered scan of the entire inventory when the archive index is large.
+    source = ("selected_visit s CROSS JOIN observation a ON a.id=s.id"
+              if delta else "observation a")
+    order = "s.id" if delta else "a.id"
+    query = f"""SELECT a.*,o.ra,o.dec FROM {source} JOIN object o ON o.id=a.object_id
+                ORDER BY {order}"""
     for row in db.execute(query):
         result = dict(row)
         result["_id"] = result.pop("id")
@@ -94,11 +98,12 @@ def visit_rows(db, revision, delta, gains):
 
 
 def object_rows(db, revision, delta, gains):
-    selection = "JOIN selected_object s ON s.id=o.id" if delta else ""
+    source = "selected_object s CROSS JOIN object o ON o.id=s.id" if delta else "object o"
+    order = "s.id" if delta else "o.id"
     query = f"""SELECT o.*,
         (SELECT count(*) FROM observation a WHERE a.object_id=o.id) AS spectrum_records,
         (SELECT count(DISTINCT a.visit) FROM observation a WHERE a.object_id=o.id) AS independent_visits
-        FROM object o {selection} ORDER BY o.id"""
+        FROM {source} ORDER BY {order}"""
     for row in db.execute(query):
         target = json.loads(row["candidate"]) if row["candidate"] else {}
         result = {"_id": row["id"], "revision": revision, "gaia_dr3_source_id": row["gaia"],
