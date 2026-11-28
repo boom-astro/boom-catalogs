@@ -54,14 +54,21 @@ def gain_summary(path):
             "compared_at_utc": report["database_snapshot_utc"],
             "first_spectrum_id": (item.get("first_linked_spectrum") or {}).get("id"),
             "new_rv_nights": len(item.get("new_usable_rv_nights", [])),
+            "new_survey_spectra": len(item.get("first_spectra_by_new_survey", [])),
+            "new_independent_visits": len(item.get("new_independent_visits", [])),
             "new_phase_visits": len(item.get("new_useful_phase_visits", [])),
         }
         for item in report["objects"]
     }
-    visits = {}
+    visits = {key: {"watchlist_object_ids": value}
+              for key, value in report.get("watchlist_links", {}).items()}
     for item in report["objects"]:
         if first := item.get("first_linked_spectrum"):
             visits.setdefault(first["id"], {})["first_linked_spectrum"] = True
+        for new in item.get("first_spectra_by_new_survey", []):
+            visits.setdefault(new["id"], {})["first_spectrum_from_survey"] = True
+        for visit in item.get("new_independent_visits", []):
+            visits.setdefault(visit["id"], {})["new_independent_visit"] = True
         for rv in item.get("new_usable_rv_nights", []):
             visits.setdefault(rv["id"], {})["new_rv_night"] = rv["night_mjd"]
         for phase in item.get("new_useful_phase_visits", []):
@@ -131,7 +138,17 @@ def main():
                         help="Normalized JSONL with observation _id keys")
     parser.add_argument("--changed-objects", action="append", type=Path, default=[],
                         help="JSONL with object_id keys, including zero-spectrum candidates")
+    parser.add_argument("--watchlist-batch", type=Path, help="Batch from diff_spectrum_watchlist.py")
     args = parser.parse_args()
+    if args.watchlist_batch:
+        if args.gains or args.changed_visits or args.changed_objects:
+            parser.error("--watchlist-batch supplies its own gains and change lists")
+        args.gains = args.watchlist_batch / "gains.json"
+        with args.gains.open(encoding="utf-8") as handle:
+            if json.load(handle)["revision"] != args.revision:
+                parser.error("Watchlist batch revision does not match --revision")
+        args.changed_visits = [args.watchlist_batch / "changed-visits.jsonl"]
+        args.changed_objects = [args.watchlist_batch / "changed-objects.jsonl"]
     if not 0 <= args.revision < 2**63 or not 1 <= args.rows_per_shard <= 1_000_000:
         parser.error("Use a nonnegative signed 64-bit revision and a positive shard size")
     staged = args.catalog_data_path / "staged" / "archival-spectroscopy"

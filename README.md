@@ -222,3 +222,39 @@ The exporter publishes both shard families together under
 BOOM can ingest the visit shards followed by the object shards using the staged
 catalog tasks. Only stage public observing metadata and candidate information
 intended for access by BOOM users.
+
+#### Join a watchlist and diff public releases
+
+The watchlist job reads the same SQLite inventory as the exporter. It accepts
+the BOOM seed CSV or JSONL with a string `gaia_dr3_source_id` or a namespaced
+inventory `object_id`. Seed zero-spectrum targets into the inventory to stage
+their object rows. The job follows exact inventory object IDs and unambiguous
+native aliases. Resolve positional candidates upstream before linking them.
+
+```sh
+python downloaders/diff_spectrum_watchlist.py index.sqlite targets.jsonl batches/r1 --revision 1
+python downloaders/export_archival_indices.py index.sqlite /data/catalogs \
+  --revision 1 --watchlist-batch batches/r1
+python downloaders/diff_spectrum_watchlist.py next-index.sqlite targets.jsonl batches/r2 \
+  --revision 2 --previous-state batches/r1/state.json
+python downloaders/export_archival_indices.py next-index.sqlite /data/catalogs \
+  --revision 2 --watchlist-batch batches/r2
+```
+
+Use the same completed, immutable inventory snapshot for a batch's diff and
+export. Keep the state from the last successfully published batch. The first
+run and newly added watchlist objects establish a baseline. Previously
+unindexed targets remain in the state so a subsequent match can generate an
+event. Replay an existing batch with its original revision and take a new
+revision for a later snapshot. Keep snapshots cumulative with consistent
+identity mappings. A missing previously indexed observation fails the diff,
+leaving the earlier state intact.
+
+The batch contains changed observation IDs, changed object IDs, and gains for
+the first linked spectrum, first spectrum from another survey, a new physical
+visit, or a new usable RV night. Usable RV nights require an independent visit,
+S/N ≥ 10, a valid RV error, and the ranker's instrument-specific quality cuts.
+Alternate reductions of a physical visit update the index without generating
+another visit alert. Newly released old observations count when their IDs and
+visits are new to the inventory. The job stages metadata for review and does
+not send notifications.
